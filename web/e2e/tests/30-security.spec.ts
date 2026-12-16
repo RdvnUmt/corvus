@@ -2,7 +2,7 @@
 // users and groups, bans, certificates, network settings and the block / error pages.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { checkDialogKeyboard, dialog, expect, expectToast, gotoPage, openDialog, row, rowAction, saveDialog, snap, test, selectMatching } from "./fixtures";
+import { apiCall, checkDialogKeyboard, dialog, expect, expectToast, gotoPage, openDialog, row, rowAction, saveDialog, snap, test, selectMatching } from "./fixtures";
 
 const dataDir = fileURLToPath(new URL("../.tmp/data/", import.meta.url));
 
@@ -185,6 +185,35 @@ test("security rules: builder, template, keyboard reorder, events", async ({ pag
   await expect(dialog(page)).toHaveAccessibleName(/Delete rule/);
   await dialog(page).getByRole("button", { name: "Delete" }).click();
   await expect(row(page, "Log scanners")).toHaveCount(0);
+});
+
+test("security rules: a rule switched off while a new order is being saved shows as off", async ({ page }) => {
+  const ids: number[] = [];
+  for (const name of ["Order save first", "Order save second"]) {
+    const r = await apiCall<{ rule: { id: number } }>(page.request, "POST", "/api/security-rules", {
+      name, enabled: true, action: "log", scope: "all", expression: { groups: [[{ field: "http.path", operator: "starts_with", value: ["/order-save"] }]] },
+    });
+    ids.push(r.rule.id);
+  }
+  const total = (await apiCall<unknown[]>(page.request, "GET", "/api/security-rules")).length;
+  const save = Promise.withResolvers<void>();
+  await page.route("**/api/security-rules/order", async (r) => { await save.promise; await r.continue(); });
+
+  await gotoPage(page, "/security-rules", "Security rules");
+  const second = page.getByRole("button", { name: `Reorder Order save second (position ${total - 1})`, exact: true });
+  const sw = row(page, "Order save second").getByRole("switch");
+  await rowAction(page, "Order save second", "Move up");
+  await expect(second).toBeVisible();
+  await expect(page.getByText("Saving order")).toBeVisible();
+  await sw.click();
+  await expect(sw).not.toBeChecked();
+  await expect(second).toBeVisible(); // still in its new place
+
+  save.resolve();
+  await expect(page.getByText("Saving order")).toHaveCount(0);
+  await expect(second).toBeVisible();
+  await expect(sw).not.toBeChecked();
+  for (const id of ids) await apiCall(page.request, "DELETE", `/api/security-rules/${id}`);
 });
 
 test("country picker: the list keeps the highlighted option in view", async ({ page }) => {
